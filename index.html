@@ -1065,12 +1065,12 @@ function vTorneoDetail(t){
     }else body=tabs+(t.llave?bracketHTML(t,st):`<div class="empty-s">La llave se arma cuando terminan todos los partidos de grupos. Pasan los ${t.pasan} mejores de cada grupo: los primeros se cruzan con los segundos de otro grupo.</div>`);
   }
   return `<div class="stack">
-  <button class="back" data-act="tBack">◀ TORNEOS</button>
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><button class="back" data-act="tBack">◀ TORNEOS</button><button class="btn s x" data-act="tDel" data-id="${t.id}">Eliminar torneo</button></div>
   <div><div class="eyebrow">${tipoN(t.tipo)} · ${modoN(t.modo)} · ${t.ps.length} participantes</div><h1 class="h1" style="font-size:clamp(40px,12vw,80px);overflow-wrap:anywhere">${esc(t.nombre)}</h1>
     <div class="meta" style="margin-top:8px"><span>${st.done}/${st.total||'—'} RESULTADOS</span><span class="${st.fin?'gold':''}">${st.fin?'TERMINADO':'EN CURSO'}</span></div></div>
   ${champBanner(t,st)}
   ${body}
-  <div class="btns"><button class="btn s" data-act="tEditNames">Editar nombres</button><button class="btn s" data-act="tRename">Cambiar nombre del torneo</button><button class="btn s x" data-act="tDel">Eliminar torneo</button></div>
+  <div class="btns"><button class="btn s" data-act="tEditNames">Editar nombres</button><button class="btn s" data-act="tRename">Cambiar nombre del torneo</button></div>
   </div>`;
 }
 function vTorneos(){
@@ -1079,7 +1079,7 @@ function vTorneos(){
   const list=[...(D.torneos||[])].sort((a,b)=>(b.creado||0)-(a.creado||0));
   return `<div class="stack">
   <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:10px;flex-wrap:wrap"><div><div class="eyebrow">Creador de torneos</div><h1 class="h1">Torneos</h1></div><button class="btn g" data-act="tNew">+ Nuevo torneo</button></div>
-  ${list.length?`<div class="rows">${list.map(x=>{const st=tState(x);return `<button class="row" style="width:100%;text-align:left" data-act="tOpen" data-id="${x.id}"><div class="grow"><div class="t" style="font-size:18px">${esc(x.nombre)}</div><div class="s">${tipoN(x.tipo).toUpperCase()} · ${x.ps.length} PARTICIPANTES · ${st.done}/${st.total} RESULTADOS</div>${st.fin?`<div class="codes" style="margin-top:6px"><span class="pill g">CAMPEÓN: ${esc(tName(x,st.champ)).toUpperCase()}</span></div>`:''}</div><span class="pill ${st.fin?'':'w'}">${st.fin?'TERMINADO':'EN CURSO'}</span></button>`}).join('')}</div>`
+  ${list.length?`<div class="rows">${list.map(x=>{const st=tState(x);return `<div class="row"><button class="grow" style="text-align:left;min-width:0" data-act="tOpen" data-id="${x.id}"><div class="t" style="font-size:18px">${esc(x.nombre)}</div><div class="s">${tipoN(x.tipo).toUpperCase()} · ${x.ps.length} PARTICIPANTES · ${st.done}/${st.total} RESULTADOS</div>${st.fin?`<div class="codes" style="margin-top:6px"><span class="pill g">CAMPEÓN: ${esc(tName(x,st.champ)).toUpperCase()}</span></div>`:''}</div><div style="margin-top:6px"><span class="pill ${st.fin?'':'w'}">${st.fin?'TERMINADO':'EN CURSO'}</span></div></button><button class="btn s x" data-act="tDel" data-id="${x.id}" aria-label="Eliminar torneo">✕</button></div>`}).join('')}</div>`
   :`<div class="empty-s">Todavía no hay torneos. Tocá + Nuevo torneo: elegís el tipo, cómo cargar los resultados, cuántos participan y sus nombres, y la app arma los cruces.</div>`}
   </div>`;
 }
@@ -1173,7 +1173,8 @@ const T_ACTIONS={
   tNamesSave(){const t=curT();const v=t.ps.map((_,i)=>document.getElementById('tn-'+i).value.trim());if(v.some(x=>!x))return toast('Ningún nombre puede quedar vacío.');t.ps=v;U.sheet=null;rerender();toast('Nombres guardados.')},
   tRename(){U.sheet={type:'trename',tid:U.tSel};rerender()},
   tRenameSave(){const t=curT();const v=document.getElementById('trn').value.trim();if(!v)return toast('Escribí un nombre.');t.nombre=v;U.sheet=null;rerender()},
-  tDel(){const t=curT();U.sheet={type:'confirm',title:'¿Eliminar "'+t.nombre+'"?',text:'Se borra el torneo con todos sus resultados. No se puede deshacer.',yes:'Eliminar',run:'tDelGo'};rerender()},
+  tDel(e){const id=(e&&e.dataset&&e.dataset.id)||U.tSel;const t=(D.torneos||[]).find(x=>x.id===id);if(!t)return;const st=tState(t);
+    U.sheet={type:'confirm',title:'¿Eliminar "'+t.nombre+'"?',text:(st.fin?'Está terminado. ':'Está en curso ('+st.done+'/'+st.total+' resultados). ')+'Se borra con todos sus resultados. No se puede deshacer.',yes:'Eliminar',run:'tDelGo',tid:id};rerender()},
 };
 // Los campos del asistente se guardan mientras escribís, sin redibujar
 document.addEventListener('input',ev=>{const el=ev.target;if(!U.tw||!el.dataset)return;if(el.dataset.twp!==undefined)U.tw.names[+el.dataset.twp]=el.value;if(el.dataset.twn)U.tw.nombre=el.value});
@@ -1680,7 +1681,7 @@ const A={
   delRec(e){const st=stu(e.dataset.sid);st.records=st.records.filter(r=>r.id!==e.dataset.id);rerender()},
   delStudent(e){const st=stu(e.dataset.sid);U.sheet={type:'confirm',title:'¿Eliminar a '+fullName(st)+'?',text:'Se borran su pack, sesiones, reservas, plan y récords. No se puede deshacer.',yes:'Eliminar',run:'delStudentGo',sid:st.id};rerender()},
   confirmYes(){const sh=U.sheet;U.sheet=null;if(sh.run==='delStudentGo'){D.students=D.students.filter(s=>s.id!==sh.sid);D.sessions=D.sessions.filter(s=>s.sid!==sh.sid);D.res=D.res.filter(s=>s.sid!==sh.sid);U.prof=null;go()}
-    if(sh.run==='tDelGo'){D.torneos=D.torneos.filter(x=>x.id!==U.tSel);U.tSel=null;go();toast('Torneo eliminado.')}
+    if(sh.run==='tDelGo'){D.torneos=D.torneos.filter(x=>x.id!==sh.tid);if(U.tSel===sh.tid)U.tSel=null;go();toast('Torneo eliminado.')}
     if(sh.run==='tDelLlaveGo'){const t=curT();if(t){Object.keys(t.res).filter(k=>k.startsWith('k-')).forEach(k=>delete t.res[k]);t.llave=null;U.tTab='main'}rerender()}
     if(sh.run==='delResGo'){D.sessions=D.sessions.filter(x=>x.resId!==sh.id);D.res=D.res.filter(r=>r.id!==sh.id);rerender();toast('Alumno sacado del turno.')}
     if(sh.run==='delPayGo'){const p=D.pays.find(x=>x.id===sh.id);D.pays=D.pays.filter(x=>x.id!==sh.id);if(p)syncPack(p.sid);rerender();toast('Pago borrado.')}
