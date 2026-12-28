@@ -387,7 +387,7 @@ const norm=s=>s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[
 const nid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 
 /* ============ DATOS DE EJEMPLO ============ */
-function defaultCfg(){return {cupo:6,anticipacion:15,ausenteDescuenta:true,dias:[1,2,3,4,5,6],
+function defaultCfg(){return {cupo:6,anticipacion:15,minHoras:12,ausenteDescuenta:true,dias:[1,2,3,4,5,6],
     turnos:[{h:'08:00',d:60},{h:'09:30',d:90},{h:'11:30',d:60},{h:'14:00',d:60},{h:'15:30',d:60},{h:'17:00',d:90},{h:'18:40',d:80}],
     precios:{8:40000,12:54000,16:68000},alertaVence:5,alertaSesiones:2,inactivo:7}}
 function seed(){
@@ -524,23 +524,46 @@ const saveU=()=>{try{localStorage.setItem(KEY+'-u',JSON.stringify({role:U.role,s
 const VAPID=window.FCM_VAPID_KEY||null;
 const pushReady=()=>LIVE&&!!VAPID&&'Notification' in window&&'serviceWorker' in navigator&&!!(firebase.messaging&&firebase.messaging.isSupported&&firebase.messaging.isSupported());
 let msgInit=false;
+let pushErr='';
 async function registerPush(){
-  if(!pushReady()||Notification.permission!=='granted'||!U.role)return false;
+  if(!U.role)return false;
+  if(!LIVE){pushErr='';return false}
+  if(!VAPID){pushErr='Falta la clave de avisos en config.js.';return false}
+  if(!('Notification' in window)||!('serviceWorker' in navigator)){pushErr='Este navegador no permite avisos. En iPhone, instalá la app con "Agregar a inicio" y abrila desde el ícono.';return false}
+  if(!(firebase.messaging&&firebase.messaging.isSupported&&firebase.messaging.isSupported())){pushErr='Este navegador no permite avisos con la app cerrada. Probá con Chrome (Android) o con la app instalada (iPhone).';return false}
+  if(Notification.permission!=='granted'){pushErr=Notification.permission==='denied'?'Los avisos están bloqueados para esta app en la configuración del celular.':'Todavía no diste permiso de avisos.';return false}
   try{
     const reg=await navigator.serviceWorker.ready;const m=firebase.messaging();
     if(!msgInit){msgInit=true;m.onMessage(p=>{const d=p.data||{};if(U.role==='student'&&d.body)toast(d.body)})}
-    const token=await m.getToken({vapidKey:VAPID,serviceWorkerRegistration:reg});
-    if(!token)return false;
-    await fdb.collection('tokens').doc(token).set({role:U.role,sid:U.role==='student'?U.sid:null,at:Date.now(),ua:navigator.userAgent.slice(0,120)});
+    let token;try{token=await m.getToken({vapidKey:VAPID,serviceWorkerRegistration:reg})}catch(e){pushErr='Firebase no entregó el código de avisos de este celular ('+(e.code||e.message||e)+').';console.warn('push',e);return false}
+    if(!token){pushErr='Firebase no entregó el código de avisos de este celular.';return false}
+    try{await fdb.collection('tokens').doc(token).set({role:U.role,sid:U.role==='student'?U.sid:null,at:Date.now(),ua:navigator.userAgent.slice(0,120)})}
+    catch(e){pushErr=e.code==='permission-denied'?'Las reglas de Firebase no dejan guardar el celular: falta agregar el bloque "tokens" en Firestore → Reglas.':'No se pudo guardar el celular ('+(e.code||e.message)+').';console.warn('push',e);return false}
     try{localStorage.setItem(KEY+'-tok',token)}catch(e){}
-    return true;
-  }catch(e){console.warn('push',e);return false}
+    pushErr='';return true;
+  }catch(e){pushErr='Error al activar los avisos ('+(e.code||e.message||e)+').';console.warn('push',e);return false}
 }
 async function notifyServer(type,id){
   if(!LIVE||!VAPID||!fauth||!fauth.currentUser)return;
   await new Promise(r=>setTimeout(r,1500));
   try{const t=await fauth.currentUser.getIdToken();
-    await fetch('/api/notify',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+t},body:JSON.stringify({type,id})})}catch(e){console.warn('notify',e)}
+    const r=await fetch('/api/notify',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+t},body:JSON.stringify({type,id})});
+    if(!r.ok)console.warn('notify',r.status,await r.text())}catch(e){console.warn('notify',e)}
+}
+// Prueba de punta a punta: el servidor te manda un aviso a tus celulares registrados
+async function pushTest(){
+  U.pushTest='Probando…';rerender();
+  const ok=await registerPush();
+  if(!ok){U.pushTest='✕ '+(pushErr||'No se pudo registrar este celular.');return rerender()}
+  try{const t=await fauth.currentUser.getIdToken();
+    const r=await fetch('/api/notify',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+t},body:JSON.stringify({type:'test',id:'test'})});
+    let j={};try{j=await r.json()}catch(e){}
+    if(r.status===404&&!j.error)U.pushTest='✕ El servidor de avisos (/api/notify) no está publicado en Vercel.';
+    else if(!r.ok)U.pushTest='✕ '+(j.error||('Error del servidor '+r.status));
+    else if(!j.sent)U.pushTest='✕ Firebase no pudo entregar el aviso'+(j.errors&&j.errors.length?': '+j.errors.join(', '):'.');
+    else U.pushTest='✓ Aviso enviado a '+j.sent+(j.sent===1?' celular':' celulares')+'. Cerrá la app: tiene que aparecer en unos segundos. Si no aparece, revisá que el celular no tenga los avisos de Chrome silenciados o el ahorro de batería restringiendo a Chrome.';
+  }catch(e){U.pushTest='✕ No se pudo hablar con el servidor ('+(e.message||e)+').'}
+  rerender();
 }
 const notifState=()=>!('Notification' in window)?'no':Notification.permission;
 function notifBox(student){
@@ -629,6 +652,10 @@ function slotsFor(date){
   if(!isOpen(date))return[];const dow=P(date).getDay();
   return C().turnos.filter(t=>!t.dias||t.dias.includes(dow)).map(t=>{const rs=slotRes(date,t.h);const ok=rs.filter(r=>r.status==='ok').length;const pend=rs.filter(r=>r.status==='pend').length;const occ=isOcc(date,t.h);return{...t,ok,pend,occ,left:occ?0:C().cupo-ok,rs}});
 }
+// Minutos que faltan para que empiece un turno
+const minsUntil=(date,h)=>diff(date,TODAY)*1440+hm(h)-nowMin();
+const minHoras=()=>{const v=+C().minHoras;return isNaN(v)?12:Math.max(0,v)};
+const tooSoon=(date,h)=>minsUntil(date,h)<minHoras()*60;
 const ended=r=>r.date<TODAY||(r.date===TODAY&&hm(r.h)+durOf(r.h)<=nowMin());
 const started=(date,h)=>date<TODAY||(date===TODAY&&hm(h)<=nowMin());
 const sessOfRes=r=>D.sessions.find(s=>s.resId===r.id);
@@ -857,7 +884,7 @@ function vTurnos(st){
   const lim=add(TODAY,C().anticipacion);const ym=U.calMonth;
   if(!U.selDay||U.selDay<TODAY||U.selDay>lim){let s=TODAY;while(s<=lim&&!isOpen(s))s=add(s,1);U.selDay=s}
   const cal=calendar(ym,s=>{const inW=s>=TODAY&&s<=lim;if(!inW)return{cls:'off'};if(!isOpen(s))return{cls:'closed',k:'CERR'};
-    const sl=slotsFor(s).filter(x=>!started(s,x.h));const libres=sl.reduce((a,x)=>a+Math.max(0,x.left),0);const mine=D.res.some(r=>r.sid===st.id&&r.date===s&&r.status!=='rech');
+    const sl=slotsFor(s).filter(x=>!tooSoon(s,x.h));const libres=sl.reduce((a,x)=>a+Math.max(0,x.left),0);const mine=D.res.some(r=>r.sid===st.id&&r.date===s&&r.status!=='rech');
     return{cls:(s===U.selDay?'sel ':'')+(s===TODAY?'today ':'')+(mine?'has':''),act:'selDay',k:mine?'● TUYO':libres+' LIB'}});
   const minYm=TODAY.slice(0,7),maxYm=lim.slice(0,7);
   const sel=U.selDay;const p=pack(st);const blocked=isBlocked(st);
@@ -868,11 +895,12 @@ function vTurnos(st){
     else if(x.occ)action='<span class="pill r">OCUPADO</span>';
     else if(x.left<=0)action='<span class="pill r">LLENO</span>';
     else if(blocked)action='<span class="pill r">BLOQUEADO</span>';
+    else if(tooSoon(sel,x.h))action=`<span class="pill">MENOS DE ${minHoras()} H</span>`;
     else action=`<button class="btn s g" data-act="request" data-d="${sel}" data-h="${x.h}">Solicitar</button>`;
     let sp='';for(let i=0;i<C().cupo;i++)sp+=`<i class="${i<x.ok?'f':(i<x.ok+x.pend?'p':'')}"></i>`;
     return `<div class="slot" style="${past?'opacity:.4':''}"><div class="hr">${x.h}<small>${x.d} MIN · HASTA ${mh((hm(x.h)+x.d)%1440)}</small></div><div>${x.occ?'':`<div class="spots">${sp}</div><div class="s mono dim" style="font-size:11px;margin-top:4px">${Math.max(0,x.left)} LIBRES DE ${C().cupo}</div>`}</div><div>${action}</div></div>`}).join('');
   return `<div class="stack">
-  <div><div class="eyebrow">Horarios libres</div><h1 class="h1">Turnos</h1><div class="meta" style="margin-top:6px"><span>PODÉS PEDIR HASTA ${C().anticipacion} DÍAS ANTES · HASTA EL ${fd(lim)}</span></div></div>
+  <div><div class="eyebrow">Horarios libres</div><h1 class="h1">Turnos</h1><div class="meta" style="margin-top:6px"><span>PODÉS PEDIR DESDE ${C().anticipacion} DÍAS HASTA ${minHoras()} HORAS ANTES DEL TURNO</span></div></div>
   ${blocked?`<div class="slab" style="border-color:var(--alert)"><div class="h3" style="color:var(--alert)">Pedido de turnos bloqueado</div><div class="dim" style="margin-top:4px">Tenés la cuota pendiente hace ${owedDays(st)} días. Cuando pagues se vuelve a habilitar.</div></div>`:p.expired||p.rem<=0?`<div class="slab" style="border-color:var(--alert)"><div class="h3" style="color:var(--alert)">${p.expired?'Tu pack está vencido':'No te quedan sesiones'}</div><div class="dim" style="margin-top:4px">Podés mandar la solicitud igual. El profe la confirma cuando renueves.</div></div>`:''}
   <section class="sec">
     <div class="calnav"><button class="ib" data-act="calPrev" ${ym<=minYm?'disabled style="opacity:.3"':''} aria-label="Mes anterior">◀</button><div class="h3" style="text-align:center">${ymLabel(ym)}</div><button class="ib" data-act="calNext" ${ym>=maxYm?'disabled style="opacity:.3"':''} aria-label="Mes siguiente">▶</button></div>
@@ -1369,6 +1397,8 @@ function vAjustes(){
   <div><div class="eyebrow">Reglas del gimnasio</div><h1 class="h1">Ajustes</h1></div>
   <section class="sec"><div class="sechead"><h2 class="h3">Reservas</h2></div>
     <div class="grid2"><div class="field"><label for="c-cupo">Cupo por turno</label><input class="inp mono" type="number" min="1" id="c-cupo" data-chg="cupo" value="${c.cupo}"></div><div class="field"><label for="c-ant">Anticipación máx. (días)</label><input class="inp mono" type="number" min="1" id="c-ant" data-chg="anticipacion" value="${c.anticipacion}"></div></div>
+    <div class="grid2"><div class="field"><label for="c-minh">Anticipación mínima (horas)</label><input class="inp mono" type="number" min="0" id="c-minh" data-chg="minHoras" value="${minHoras()}"></div></div>
+    <div class="dim" style="font-size:13px">Los alumnos no pueden pedir un turno que empiece en menos de esas horas. Vos sí podés agregarlos a mano desde Agenda.</div>
     <div class="switch"><div><div class="t" style="font-weight:700">Ausente descuenta sesión</div><div class="s dim" style="font-size:13px">Prendido: el ausente resta una clase. Si omitís la asistencia, nunca descuenta</div></div><button class="tg ${c.ausenteDescuenta?'on':''}" data-act="tgAus" aria-label="Ausente descuenta sesión"></button></div>
   </section>
   <section class="sec"><div class="sechead"><h2 class="h3">Días abiertos</h2></div>
@@ -1392,8 +1422,15 @@ function vAjustes(){
     <div class="grid2"><div class="field"><label for="c-av">Vence en ≤ días</label><input class="inp mono" type="number" id="c-av" data-chg="alertaVence" value="${c.alertaVence}"></div><div class="field"><label for="c-as">Quedan ≤ sesiones</label><input class="inp mono" type="number" id="c-as" data-chg="alertaSesiones" value="${c.alertaSesiones}"></div><div class="field"><label for="c-in">Inactivo desde (días)</label><input class="inp mono" type="number" id="c-in" data-chg="inactivo" value="${c.inactivo}"></div></div>
   </section>
   <section class="sec"><div class="sechead"><h2 class="h3">Avisos</h2></div>
-    <div class="dim" style="font-size:14px">Te avisa en este celular cuando un alumno pide un turno, aunque la app esté cerrada.${LIVE&&!VAPID?' Falta cargar la clave de avisos en config.js.':''}</div>
-    <button class="btn" data-act="notifOn">${'Notification' in window&&Notification.permission==='granted'?'Avisos activados ✓':'Activar avisos en este celular'}</button>
+    <div class="dim" style="font-size:14px">Te avisa en este celular cuando un alumno pide un turno, aunque la app esté cerrada. Hay que activarlo en cada celular donde entres como profe.</div>
+    <div class="rows">
+      <div class="row"><div class="grow t">Permiso del celular</div><span class="pill ${notifState()==='granted'?'g':'r'}">${{granted:'DADO',denied:'BLOQUEADO',default:'SIN PEDIR',no:'NO SOPORTADO'}[notifState()]}</span></div>
+      <div class="row"><div class="grow t">Clave de avisos</div><span class="pill ${VAPID?'g':'r'}">${VAPID?'CARGADA':'FALTA'}</span></div>
+      <div class="row"><div class="grow t">Este celular registrado</div><span class="pill ${(()=>{try{return localStorage.getItem(KEY+'-tok')}catch(e){return null}})()&&!pushErr?'g':'r'}">${(()=>{try{return localStorage.getItem(KEY+'-tok')}catch(e){return null}})()&&!pushErr?'SÍ':'NO'}</span></div>
+    </div>
+    ${pushErr?`<div class="slab" style="border-color:var(--alert);padding:12px;font-size:14px">${esc(pushErr)}</div>`:''}
+    <div class="btns"><button class="btn ${notifState()==='granted'?'':'g'}" data-act="notifOn">${notifState()==='granted'?'Volver a registrar este celular':'Activar avisos en este celular'}</button>${LIVE?'<button class="btn g" data-act="pushTest">Mandarme un aviso de prueba</button>':''}</div>
+    ${U.pushTest?`<div class="slab ${U.pushTest.startsWith('✓')?'':'dark'}" style="padding:12px;font-size:14px;${U.pushTest.startsWith('✕')?'border-color:var(--alert)':''}">${esc(U.pushTest)}</div>`:''}
   </section>
   ${LIVE?'':'<button class="btn x full" data-act="reset">Reiniciar datos de ejemplo</button>'}
   </div>`;
@@ -1571,14 +1608,15 @@ const A={
     Notification.requestPermission().then(async p=>{
       if(p!=='granted'){toast('Los avisos quedaron bloqueados. Activalos desde la configuración del navegador.');return rerender()}
       if(LIVE&&!VAPID){toast('Avisos activados mientras la app esté abierta. Falta la clave de avisos en config.js para recibirlos con la app cerrada.');return rerender()}
-      const ok=await registerPush();toast(ok||!LIVE?'Avisos activados en este celular.':'No se pudieron activar los avisos en este celular.');rerender()})},
+      const ok=await registerPush();toast(ok||!LIVE?'Avisos activados en este celular.':'No se pudieron activar: '+pushErr);rerender()})},
+  pushTest(){pushTest()},
   tab(e){U.tab=e.dataset.tab;U.sheet=null;if(U.tab!=='alumnos')U.prof=null;if(U.tab==='turnos'||U.tab==='agenda')U.calMonth=TODAY.slice(0,7);go()},
   bell(){U.tab='panel';go();const t=pending().length?'p-sol':'p-mar';setTimeout(()=>{const el=document.getElementById(t);if(el)el.scrollIntoView({behavior:'smooth',block:'start'})},30)},
   panelGo(e){const el=document.getElementById('p-'+e.dataset.id);if(el)el.scrollIntoView({behavior:'smooth',block:'start'})},
   calPrev(){U.calMonth=ymShift(U.calMonth,-1);rerender()},
   calNext(){U.calMonth=ymShift(U.calMonth,1);rerender()},
   selDay(e){U.selDay=e.dataset.d;rerender()},
-  request(e){const st=stu(U.sid);const d=e.dataset.d,h=e.dataset.h;if(isBlocked(st))return toast('Tenés la cuota pendiente hace más de '+BLOQUEO+' días. Pagá para volver a pedir turnos.');
+  request(e){const st=stu(U.sid);const d=e.dataset.d,h=e.dataset.h;if(tooSoon(d,h))return toast('Los turnos se piden con al menos '+minHoras()+' horas de anticipación.');if(isBlocked(st))return toast('Tenés la cuota pendiente hace más de '+BLOQUEO+' días. Pagá para volver a pedir turnos.');
     if(D.res.some(r=>r.sid===st.id&&r.date===d&&r.h===h&&r.status!=='rech'))return;
     const rid=nid();D.res.push({id:rid,sid:st.id,date:d,h,status:'pend',at:Date.now()});rerender();toast('Solicitud enviada. El profe tiene que confirmarla.');notifyServer('request',rid)},
   approve(e){const r=D.res.find(x=>x.id===e.dataset.id);const x=slotsFor(r.date).find(s=>s.h===r.h);if(x&&x.left<=0)return toast(x.occ?'Ese horario está marcado como ocupado.':'Ese turno ya está lleno.');r.status='ok';rerender();notifyServer('reply',r.id);toast('Turno confirmado para '+stu(r.sid).nombre+'.')},
@@ -1707,7 +1745,7 @@ const A={
 document.addEventListener('click',ev=>{const el=ev.target.closest('[data-act]');if(!el)return;const f=A[el.dataset.act];if(!f)return;
   if(el.dataset.act==='scrim'){if(ev.target===el)f(el,ev);return}f(el,ev)});
 document.addEventListener('change',ev=>{const el=ev.target;if(el.id==='ckcmp'){U.ckCmp=el.value;rerender();return}const k=el.dataset&&el.dataset.chg;if(!k)return;const v=+el.value;if(isNaN(v))return;
-  if(k==='precio')C().precios[el.dataset.n]=v;else if(v>0)C()[k]=v;save();});
+  if(k==='precio')C().precios[el.dataset.n]=v;else if(v>0||(k==='minHoras'&&v===0))C()[k]=v;save();});
 document.addEventListener('keydown',ev=>{if(ev.key==='Enter'&&ev.target.id==='key')A.login();if(ev.key==='Escape'&&U.sheet){U.sheet=null;rerender()}});
 boot();
 </script>
